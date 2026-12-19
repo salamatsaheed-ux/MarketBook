@@ -952,66 +952,88 @@ def get_dashboard_sales_total():
 
 def render_dashboard():
     st.title("Business dashboard")
-    st.caption("A quick view of your stock, customer debts and recorded activity.")
+    st.caption("A quick look at how your business is doing.")
 
+    # Get business information
     stock_products = get_all_stock()
     low_products = [name for name in stock_products if is_low_stock(name)]
     customer_balances = get_all_customer_balances()
     outstanding = sum(float(row[1] or 0) for row in customer_balances)
     transaction_count = get_dashboard_transaction_count()
-    sales_total = get_dashboard_sales_total()
 
-    metric_cols = st.columns(4)
-    metric_cols[0].metric("Products recorded", len(stock_products))
-    metric_cols[1].metric("Low-stock products", len(low_products))
-    metric_cols[2].metric("Customers owing", len(customer_balances))
-    metric_cols[3].metric("Saved transactions", transaction_count)
+    # Main business summary
+    st.subheader("Business overview")
 
-    st.divider()
-    left, right = st.columns(2)
-    with left:
-        st.subheader("Customer balances")
-        st.metric("Outstanding customer debt", naira(outstanding))
-        st.metric("Recorded sales value", naira(sales_total))
-    with right:
-        st.subheader("Products to check")
-        if low_products:
-            for product in low_products:
-                st.warning(low_stock_message(product))
-        else:
-            st.success("No products are currently below their warning levels.")
+    col1, col2, col3, col4 = st.columns(4)
+
+    col1.metric("Products recorded", len(stock_products))
+    col2.metric("Products running low", len(low_products))
+    col3.metric("Outstanding debts", naira(outstanding))
+    col4.metric("Saved transactions", transaction_count)
 
     st.divider()
-    st.subheader("Current stock")
-    if stock_products:
-        st.dataframe(
-            [
-                {"Product": name.title(), "Available stock": fmt_stock_level(name),
-                 "Status": "Low stock" if is_low_stock(name) else "In stock"}
-                for name in stock_products
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
+
+    # Products that need attention
+    st.subheader("Products that need attention")
+
+    if low_products:
+        for product in low_products:
+            config = get_product_units(product)
+
+            if config:
+                big_name = config[0]
+                current_stock = fmt_stock_level(product)
+                minimum = get_minimum(product)
+
+                st.warning(
+                    f"**{product.title()}**: {current_stock}. "
+                    f"Your warning level is {fmt_qty(minimum)} {big_name}(s)."
+                )
+            else:
+                st.warning(f"**{product.title()}**: Low stock.")
     else:
-        st.info("No stock has been recorded yet. Record a purchase in the Chat section to get started.")
+        st.success("All recorded products are above their low-stock warning levels.")
 
-    st.subheader("Recent activity")
+    st.divider()
+
+    # Recent sales and purchases
+    st.subheader("Recent sales and purchases")
+    st.caption("Your five most recent saved transactions.")
+
     recent = get_recent_transactions(5)
+
     if recent:
+        # Display newest transactions first
         recent = list(reversed(recent))
-        st.dataframe(
-            [
-                {"ID": row[0], "Type": row[1].title(), "Product": row[2].title(),
-                 "Quantity": f"{fmt_qty(row[3])} {row[4]}", "Total": naira(row[6]),
-                 "Paid": naira(row[7]), "Customer": row[8] or ""}
-                for row in recent
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
+
+        for row in recent:
+            action = row[1].title()
+            product = row[2].title()
+            quantity = fmt_qty(row[3])
+            unit = row[4]
+            total = naira(row[6])
+            paid = naira(row[7])
+            customer = row[8] or ""
+
+            with st.container(border=True):
+                col1, col2 = st.columns([3, 1])
+
+                with col1:
+                    st.write(f"**{action}: {product}**")
+                    st.caption(
+                        f"{quantity} {unit}(s)"
+                        + (f" · {customer}" if customer else "")
+                    )
+
+                with col2:
+                    st.write(f"**{total}**")
+                    st.caption(f"Paid: {paid}")
+
     else:
-        st.info("Saved sales and purchases will appear here.")
+        st.info(
+            "No saved transactions yet. "
+            "Go to Chat to record your first sale or purchase."
+        )
 
 
 def render_chat():
