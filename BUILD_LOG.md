@@ -70,3 +70,9 @@ Fast and slow product ranking, dashboard, supplier debts, debt reminders, restoc
 - **What I changed:** added a function to retrieve saved sales and purchases and display product activity on the dashboard.
 - **Result:** the app runs, but the ranking presentation and/or calculations need further improvement.
 - **Decision:** postponed further work on this feature. The existing working dashboard and transaction features remain in place.
+## 12. Restock Summary
+
+- **What I asked:** add a restock summary to the dashboard so traders can monitor how much they spend buying stock.
+- **What went wrong:** no major issue. The existing transactions table already contained the purchase records needed.
+- **What I changed myself:** added all-time purchase spending, spending over the last 30 days, the product with the highest cumulative purchase cost, and the five most recent purchases with supplier details where available.
+- **Result:** tested successfully. Existing stock, transaction and customer debt features remained intact.

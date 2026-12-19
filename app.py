@@ -1006,6 +1006,73 @@ def get_product_activity(days=30):
     except Exception:
         return []
 
+def get_restock_summary(days=30, recent_limit=5):
+    """Return purchase spending summary and recent restocks."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+
+        # Total spending across all saved purchases
+        total_spent = conn.execute(
+            """
+            SELECT COALESCE(SUM(total_amount), 0)
+            FROM transactions
+            WHERE action = 'purchase'
+            """
+        ).fetchone()[0]
+
+        # Spending within the last 30 days
+        recent_spending = conn.execute(
+            """
+            SELECT COALESCE(SUM(total_amount), 0)
+            FROM transactions
+            WHERE action = 'purchase'
+              AND date_created >= datetime('now', ?)
+            """,
+            (f"-{days} days",),
+        ).fetchone()[0]
+
+        # Product with the highest cumulative purchase cost
+        most_expensive = conn.execute(
+            """
+            SELECT product, SUM(total_amount) AS total_cost
+            FROM transactions
+            WHERE action = 'purchase'
+            GROUP BY LOWER(product)
+            ORDER BY total_cost DESC
+            LIMIT 1
+            """
+        ).fetchone()
+
+        # Five most recent purchases
+        recent_purchases = conn.execute(
+            """
+            SELECT product, quantity, unit, customer,
+                   total_amount, date_created
+            FROM transactions
+            WHERE action = 'purchase'
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (recent_limit,),
+        ).fetchall()
+
+        conn.close()
+
+        return {
+            "total_spent": float(total_spent or 0),
+            "recent_spending": float(recent_spending or 0),
+            "most_expensive": most_expensive,
+            "recent_purchases": recent_purchases,
+        }
+
+    except Exception:
+        return {
+            "total_spent": 0,
+            "recent_spending": 0,
+            "most_expensive": None,
+            "recent_purchases": [],
+        }
+
 def render_dashboard():
     st.title("Business dashboard")
     st.caption("A quick look at how your business is doing.")
@@ -1150,6 +1217,62 @@ def render_dashboard():
 
     st.divider()
 
+        # Restock summary
+    st.divider()
+    st.subheader("Restock summary")
+    st.caption("See how much you have spent buying stock.")
+
+    restock = get_restock_summary()
+
+    col1, col2 = st.columns(2)
+
+    with col1:
+        st.metric(
+            "Total spent on stock",
+            naira(restock["total_spent"])
+        )
+
+    with col2:
+        st.metric(
+            "Spent in the last 30 days",
+            naira(restock["recent_spending"])
+        )
+
+    most_expensive = restock["most_expensive"]
+
+    if most_expensive:
+        st.info(
+            f"**Highest restocking cost:** "
+            f"{most_expensive[0].title()} "
+            f"({naira(most_expensive[1])} spent in total)"
+        )
+    else:
+        st.caption("No purchases have been recorded yet.")
+
+    st.markdown("**Recent purchases**")
+
+    recent_purchases = restock["recent_purchases"]
+
+    if recent_purchases:
+        for purchase in recent_purchases:
+            product, quantity, unit, supplier, total, date_created = purchase
+
+            with st.container(border=True):
+                col1, col2 = st.columns([3, 1])
+
+                with col1:
+                    st.write(f"**{product.title()}**")
+                    st.caption(
+                        f"{fmt_qty(quantity)} {unit}(s)"
+                        + (f" · Supplier: {supplier}" if supplier else "")
+                    )
+                    st.caption(f"Date: {date_created}")
+
+                with col2:
+                    st.write(f"**{naira(total)}**")
+    else:
+        st.info("Your saved purchases will appear here.")
+    
     # Recent sales and purchases
     st.subheader("Recent sales and purchases")
     st.caption("Your five most recent saved transactions.")
