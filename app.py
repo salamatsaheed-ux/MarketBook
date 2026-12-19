@@ -401,9 +401,11 @@ def get_recent_transactions(limit=10):
         conn = sqlite3.connect(DB_PATH)
         rows = conn.execute(
             """
-            SELECT id, action, product, quantity, unit, total_amount,
-                   amount_paid, customer
-            FROM transactions ORDER BY id DESC LIMIT ?
+            SELECT * FROM (
+                SELECT id, action, product, quantity, unit, price_per_unit,
+                       total_amount, amount_paid, customer
+                FROM transactions ORDER BY id DESC LIMIT ?
+            ) ORDER BY id ASC
             """,
             (limit,),
         ).fetchall()
@@ -842,9 +844,10 @@ def main():
                         "Type": row[1],
                         "Product": row[2],
                         "Qty": f"{fmt_qty(row[3])} {row[4]}",
-                        "Total": naira(row[5]),
-                        "Paid": naira(row[6]),
-                        "Customer": row[7] or "",
+                        "Price each": f"{naira(row[5])} per {row[4]}",
+                        "Total": naira(row[6]),
+                        "Paid": naira(row[7]),
+                        "Customer": row[8] or "",
                     }
                     for row in rows
                 ]

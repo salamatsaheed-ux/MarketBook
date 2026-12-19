@@ -45,10 +45,10 @@ Kwara AI Summit 2.0 AI Hackathon, solo build
 - **Went wrong:** first test (buy 3 bags of spaghetti, sell 25 packs) showed 3 bags and 0 packs, so stock was not deducted. Later, Gemini returned a 503 "high demand" error; the backup reader took over and the maths was right, but it used an invented default customer name "Customer".
 - **Changed myself:** had Cline fix `update_stock_level()`, then re-tested: 1 bag and 15 packs left. Noted that missing customer names must stay blank, not be invented.
 
-## 8. Slides, theme and deployment
-- **Asked:** a colour theme in green and gold, a 5-slide pitch deck, and help deploying to Streamlit Community Cloud.
-- **Went wrong:** [add what happened]
-- **Changed myself:** [add what you changed]
+## 8. Customer debts and debugging (Saturday, early morning)
+- **Asked:** Cline to add customer debts: a payment record, a "Who owes me" list, and a warning on overpayment.
+- **Went wrong:** Cline's edits put reversed() on the chat loop, so questions appeared above answers. The balance used the sale total and ignored the amount already paid. The payment regexes had doubled backslashes, so payments were never detected, and a sale message containing "paid" would have been taken for a payment. Customer names with different capitals counted as different people. My Cline credits ran low before it finished.
+- **Changed myself:** stopped Cline, found the bugs by reading the code, and fixed them with Claude. Balance is now unpaid sales minus later payments. Customer names are matched without regard to capitals. Payments ignore messages that are sales or purchases. Tested the full flow before using it.
 
 ## 9. Fixes before submission
 - [ ] Chat order, oldest first
