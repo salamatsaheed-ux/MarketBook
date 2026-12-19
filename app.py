@@ -415,6 +415,17 @@ def get_recent_transactions(limit=10):
         return []
 
 
+def get_all_stock():
+    """Names of all products that have a stock record."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        rows = conn.execute("SELECT product FROM stock_levels ORDER BY product").fetchall()
+        conn.close()
+        return [row[0] for row in rows]
+    except Exception:
+        return []
+
+
 # ---------------------------------------------------------------
 # Reading the trader's message
 # ---------------------------------------------------------------
@@ -722,6 +733,14 @@ def show_transaction_confirmation(data):
             st.write(f"**Quantity:** {fmt_qty(quantity)} {data.get('unit', '')}")
         with col2:
             st.write(f"**Price per unit:** {naira(price)}")
+            config = get_product_units(data.get("product"))
+            if (
+                config
+                and config[2] > 1
+                and price > 0
+                and str(data.get("unit", "")).lower() == config[0].lower()
+            ):
+                st.caption(f"That is {naira(price / config[2])} per {config[1]}")
             st.write(f"**Customer:** {data.get('customer', '')}")
             st.write(f"**Amount paid:** {naira(paid)}")
         st.write(f"**Total amount:** {naira(total)}")
@@ -827,6 +846,18 @@ def main():
 
     # 4. Sidebar: who owes money, and the last saved transactions
     with st.sidebar:
+        st.header("Current stock")
+        stock_products = get_all_stock()
+        if stock_products:
+            st.table(
+                [
+                    {"Product": name.title(), "In stock": fmt_stock_level(name)}
+                    for name in stock_products
+                ]
+            )
+        else:
+            st.write("No stock recorded yet.")
+
         st.header("Who owes me")
         balances = get_all_customer_balances()
         if balances:
