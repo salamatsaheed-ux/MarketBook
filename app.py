@@ -49,6 +49,20 @@ def fmt_qty(value):
     return str(int(value)) if value.is_integer() else str(value)
 
 
+def fmt_stock_level(product):
+    """Format current stock level for a product."""
+    try:
+        unit_config = get_product_units(product)
+        if not unit_config:
+            return "Not configured"
+        
+        big_unit_name, small_unit_name, ratio = unit_config
+        big_units, small_units = get_stock_level(product)
+        return f"{big_units} {big_unit_name}(s) and {small_units} {small_unit_name}(s)"
+    except Exception:
+        return "Error getting stock level"
+
+
 def safe_error(error):
     """Short error text that never contains the API key."""
     message = f"{type(error).__name__}: {error}"
@@ -105,6 +119,32 @@ def init_db():
         )
         """
     )
+    
+    # Create stock_units table for product unit configurations
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS stock_units (
+            product TEXT PRIMARY KEY,
+            big_unit TEXT NOT NULL,
+            big_unit_name TEXT NOT NULL,
+            small_unit TEXT NOT NULL,
+            small_unit_name TEXT NOT NULL,
+            ratio INTEGER NOT NULL  -- how many small units in one big unit
+        )
+        """
+    )
+    
+    # Create stock_levels table for tracking current stock
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS stock_levels (
+            product TEXT PRIMARY KEY,
+            big_units INTEGER NOT NULL DEFAULT 0,
+            small_units INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+    
     conn.commit()
     conn.close()
 
@@ -136,6 +176,132 @@ def save_transaction_to_db(data):
         return True, ""
     except Exception as error:
         return False, f"Database error: {error}"
+
+
+def get_product_units(product):
+    """Get unit configuration for a product. Returns (big_unit_name, small_unit_name, ratio) or None."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute(
+            """
+            SELECT big_unit_name, small_unit_name, ratio
+            FROM stock_units
+            WHERE product = ?
+            """,
+            (product,)
+        ).fetchone()
+        conn.close()
+        return row  # Returns None if not found, or (big_unit_name, small_unit_name, ratio)
+    except Exception:
+        return None
+
+
+def set_product_units(product, big_unit_name, small_unit_name, ratio):
+    """Set unit configuration for a product."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_units
+            (product, big_unit, big_unit_name, small_unit, small_unit_name, ratio)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (product, big_unit_name, big_unit_name, small_unit_name, small_unit_name, ratio)
+        )
+        conn.commit()
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def get_stock_level(product):
+    """Get current stock level for a product. Returns (big_units, small_units) or (0, 0)."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute(
+            """
+            SELECT big_units, small_units
+            FROM stock_levels
+            WHERE product = ?
+            """,
+            (product,)
+        ).fetchone()
+        conn.close()
+        return row if row else (0, 0)
+    except Exception:
+        return (0, 0)
+
+
+def update_stock_level(product, big_units_change, small_units_change):
+    """Update stock level for a product. Returns new (big_units, small_units)."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        
+        # First, get current stock levels
+        current_big, current_small = get_stock_level(product)
+        
+        # Get unit configuration
+        unit_config = get_product_units(product)
+        if not unit_config:
+            # If no unit config, just apply changes directly
+            new_big = max(0, current_big + big_units_change)
+            new_small = max(0, current_small + small_units_change)
+        else:
+            big_unit_name, small_unit_name, ratio = unit_config
+            # Convert everything to small units for calculation
+            total_current_small_units = current_big * ratio + current_small
+            total_change_small_units = big_units_change * ratio + small_units_change
+            total_new_small_units = max(0, total_current_small_units + total_change_small_units)
+            
+            # Convert back to big and small units
+            new_big = total_new_small_units // ratio
+            new_small = total_new_small_units % ratio
+        
+        # Update or insert stock level
+        conn.execute(
+            """
+            INSERT OR REPLACE INTO stock_levels
+            (product, big_units, small_units)
+            VALUES (?, ?, ?)
+            """,
+            (product, new_big, new_small)
+        )
+        conn.commit()
+        conn.close()
+        return (new_big, new_small)
+    except Exception:
+        return (0, 0)
+
+
+def validate_sale_against_stock(product, quantity, unit):
+    """Check if there's enough stock for a sale. Returns (valid, error_message)."""
+    try:
+        # Get unit configuration
+        unit_config = get_product_units(product)
+        if not unit_config:
+            return False, f"Product '{product}' has not been set up with unit configuration yet."
+        
+        big_unit_name, small_unit_name, ratio = unit_config
+        
+        # Get current stock
+        current_big, current_small = get_stock_level(product)
+        total_small_units = current_big * ratio + current_small
+        
+        # Convert sale quantity to small units for comparison
+        sale_small_units = quantity
+        if unit.lower() == big_unit_name.lower():
+            sale_small_units = quantity * ratio
+        
+        if sale_small_units > total_small_units:
+            return False, (
+                f"Not enough stock. You have {current_big} {big_unit_name}(s) and {current_small} {small_unit_name}(s) "
+                f"(total {total_small_units} {small_unit_name}s), but trying to sell {quantity} {unit}(s)."
+            )
+        
+        return True, ""
+    except Exception as e:
+        return False, f"Error validating stock: {str(e)}"
 
 
 def get_recent_transactions(limit=10):
@@ -321,10 +487,18 @@ def parse_transaction(text):
 # ---------------------------------------------------------------
 # The screen
 # ---------------------------------------------------------------
+def init_sample_data():
+    """Initialize sample product unit configurations for testing."""
+    # Set up spaghetti: 1 bag = 20 packs
+    set_product_units("spaghetti", "bag", "pack", 20)
+    # Can add more products here as needed
+
+
 def main():
     st.title("MarketBook - Stock & Sales Tracker")
 
     init_db()
+    init_sample_data()
 
     if "messages" not in st.session_state:
         st.session_state.messages = []
@@ -395,15 +569,54 @@ def main():
             col1, col2, col3 = st.columns(3)
             with col1:
                 if st.button("Save", key="save_btn", disabled=not valid):
+                    # For sales, validate against available stock first
+                    if data.get("action") == "sale":
+                        valid_stock, stock_error = validate_sale_against_stock(
+                            data.get("product"), 
+                            data.get("quantity"), 
+                            data.get("unit")
+                        )
+                        if not valid_stock:
+                            st.error(stock_error)
+                            st.stop()
+                    
                     saved, error = save_transaction_to_db(data)
                     if saved:
+                        # Update stock levels
+                        product = data.get("product")
+                        quantity = data.get("quantity")
+                        unit = data.get("unit")
+                        
+                        # Get unit configuration
+                        unit_config = get_product_units(product)
+                        if unit_config:
+                            big_unit_name, small_unit_name, ratio = unit_config
+                            
+                            # Calculate changes to stock
+                            if data.get("action") == "purchase":
+                                # Add to stock
+                                if unit.lower() == big_unit_name.lower():
+                                    update_stock_level(product, quantity, 0)
+                                else:  # small unit
+                                    update_stock_level(product, 0, quantity)
+                            else:  # sale
+                                # Subtract from stock
+                                if unit.lower() == big_unit_name.lower():
+                                    update_stock_level(product, -quantity, 0)
+                                else:  # small unit
+                                    update_stock_level(product, 0, -quantity)
+                        
+                        # Get current stock level for display
+                        stock_info = fmt_stock_level(product)
+                        
                         st.session_state.messages.append(
                             {
                                 "role": "assistant",
                                 "content": (
                                     f"Saved: {data.get('action')} of "
                                     f"{fmt_qty(quantity)} {data.get('unit')} "
-                                    f"{data.get('product')}, total {naira(total)}."
+                                    f"{data.get('product')}, total {naira(total)}.\n"
+                                    f"Stock left: {stock_info}"
                                 ),
                             }
                         )
