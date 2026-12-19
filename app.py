@@ -689,8 +689,22 @@ def apply_style():
         <style>
         .stApp { background: linear-gradient(180deg, #FFF8EC 0%, #FFFFFF 70%); }
         h1 { color: #0B7A4B; border-bottom: 5px solid #F5A623; padding-bottom: 0.4rem; }
-        [data-testid="stSidebar"] { background-color: #E6F4EA; }
-        [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { color: #0B7A4B; }
+        [data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #2E7D32 0%, #66BB6A 100%);
+        }
+        [data-testid="stSidebar"] h1,
+        [data-testid="stSidebar"] h2,
+        [data-testid="stSidebar"] h3,
+        [data-testid="stSidebar"] label,
+        [data-testid="stSidebar"] p { color: #FFFFFF; }
+        [data-testid="stSidebar"] [role="radiogroup"] label {
+            background: rgba(255,255,255,0.18);
+            border: 1px solid rgba(255,255,255,0.3);
+            border-radius: 10px;
+            padding: 0.55rem 0.7rem;
+            margin-bottom: 0.35rem;
+            color: #FFFFFF;
+        }
         [data-testid="stChatMessage"] {
             background-color: #FFFFFF;
             border: 1px solid #E3D9C3;
@@ -915,24 +929,95 @@ def show_transaction_confirmation(data):
                 st.rerun()
 
 
-def main():
-    apply_style()
-    st.title("🛒 MarketBook")
-    st.caption("Stock and sales records for business owners and traders, in plain language")
+def get_dashboard_transaction_count():
+    """Count saved transactions without changing any records."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        return conn.execute("SELECT COUNT(*) FROM transactions").fetchone()[0]
+    finally:
+        conn.close()
 
-    init_db()
-    init_sample_data()
 
-    if "messages" not in st.session_state:
-        st.session_state.messages = []
-    if "current_transaction" not in st.session_state:
-        st.session_state.current_transaction = None
-    if "notice" not in st.session_state:
-        st.session_state.notice = None
-    if "editing" not in st.session_state:
-        st.session_state.editing = False
+def get_dashboard_sales_total():
+    """Total value of saved sales, in naira."""
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(total_amount), 0) FROM transactions WHERE action = 'sale'"
+        ).fetchone()
+        return float(row[0] or 0)
+    finally:
+        conn.close()
 
-    # 1. Handle new chat input first, so this run already shows the result
+
+def render_dashboard():
+    st.title("Business dashboard")
+    st.caption("A quick view of your stock, customer debts and recorded activity.")
+
+    stock_products = get_all_stock()
+    low_products = [name for name in stock_products if is_low_stock(name)]
+    customer_balances = get_all_customer_balances()
+    outstanding = sum(float(row[1] or 0) for row in customer_balances)
+    transaction_count = get_dashboard_transaction_count()
+    sales_total = get_dashboard_sales_total()
+
+    metric_cols = st.columns(4)
+    metric_cols[0].metric("Products recorded", len(stock_products))
+    metric_cols[1].metric("Low-stock products", len(low_products))
+    metric_cols[2].metric("Customers owing", len(customer_balances))
+    metric_cols[3].metric("Saved transactions", transaction_count)
+
+    st.divider()
+    left, right = st.columns(2)
+    with left:
+        st.subheader("Customer balances")
+        st.metric("Outstanding customer debt", naira(outstanding))
+        st.metric("Recorded sales value", naira(sales_total))
+    with right:
+        st.subheader("Products to check")
+        if low_products:
+            for product in low_products:
+                st.warning(low_stock_message(product))
+        else:
+            st.success("No products are currently below their warning levels.")
+
+    st.divider()
+    st.subheader("Current stock")
+    if stock_products:
+        st.dataframe(
+            [
+                {"Product": name.title(), "Available stock": fmt_stock_level(name),
+                 "Status": "Low stock" if is_low_stock(name) else "In stock"}
+                for name in stock_products
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("No stock has been recorded yet. Record a purchase in the Chat section to get started.")
+
+    st.subheader("Recent activity")
+    recent = get_recent_transactions(5)
+    if recent:
+        recent = list(reversed(recent))
+        st.dataframe(
+            [
+                {"ID": row[0], "Type": row[1].title(), "Product": row[2].title(),
+                 "Quantity": f"{fmt_qty(row[3])} {row[4]}", "Total": naira(row[6]),
+                 "Paid": naira(row[7]), "Customer": row[8] or ""}
+                for row in recent
+            ],
+            use_container_width=True,
+            hide_index=True,
+        )
+    else:
+        st.info("Saved sales and purchases will appear here.")
+
+
+def render_chat():
+    st.title("MarketBook chat")
+    st.caption("Enter a sale, purchase or customer payment in plain language.")
+
     prompt = st.chat_input(
         "Enter a transaction (e.g., 'sold 3 ctn indomie 5k each to Iya Tunde')"
     )
@@ -947,19 +1032,15 @@ def main():
             st.session_state.current_transaction = None
             st.session_state.notice = None
             st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": notice
-                    or "Sorry, I could not understand that transaction. Please try again.",
-                }
+                {"role": "assistant", "content": notice or
+                 "Sorry, I could not understand that transaction. Please try again."}
             )
 
-    # 2. Show the chat history, oldest first (each answer follows its question)
+    # Keep the existing chronological message order.
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # 3. Show ONE confirmation card while something is waiting
     data = st.session_state.current_transaction
     if data:
         if data.get("action") == "payment":
@@ -967,69 +1048,115 @@ def main():
         else:
             show_transaction_confirmation(data)
 
-    # 4. Sidebar: who owes money, and the last saved transactions
+
+def render_current_stock():
+    st.title("Current stock")
+    products = get_all_stock()
+    if products:
+        st.dataframe(
+            [{"Product": name.title(), "Available stock": fmt_stock_level(name),
+              "Status": "Low stock" if is_low_stock(name) else "In stock"}
+             for name in products],
+            use_container_width=True, hide_index=True,
+        )
+    else:
+        st.info("No stock recorded yet. Record a purchase in the Chat section.")
+
+
+def render_low_stock_settings():
+    st.title("Set low-stock levels")
+    products = get_all_stock()
+    if not products:
+        st.info("Record a purchase first. Products will appear here.")
+        return
+    chosen = st.selectbox("Choose a product", products, key="min_product")
+    chosen_config = get_product_units(chosen)
+    big_name = chosen_config[0] if chosen_config else "unit"
+    current_min = get_minimum(chosen)
+    new_min = st.number_input(
+        f"Warn me when stock falls below (in {big_name}s)", min_value=0.0,
+        value=float(current_min or 0), step=1.0, key=f"min_value_{chosen}",
+    )
+    if st.button("Save low-stock level", key="min_save_btn"):
+        if set_minimum(chosen, new_min):
+            st.success(f"Warning level updated for {chosen.title()}.")
+            st.rerun()
+        else:
+            st.error("The warning level could not be saved.")
+
+
+def render_customer_debts():
+    st.title("Who owes me")
+    balances = get_all_customer_balances()
+    if balances:
+        st.metric("Total outstanding", naira(sum(float(row[1] or 0) for row in balances)))
+        st.dataframe(
+            [{"Customer": name, "Outstanding balance": naira(balance)} for name, balance in balances],
+            use_container_width=True, hide_index=True,
+        )
+    else:
+        st.success("Nobody currently owes anything.")
+
+
+def render_saved_transactions():
+    st.title("Saved transactions")
+    rows = get_recent_transactions(25)
+    if rows:
+        st.dataframe(
+            [{"ID": row[0], "Type": row[1].title(), "Product": row[2].title(),
+              "Quantity": f"{fmt_qty(row[3])} {row[4]}",
+              "Price each": f"{naira(row[5])} per {row[4]}", "Total": naira(row[6]),
+              "Paid": naira(row[7]), "Customer": row[8] or ""}
+             for row in rows],
+            use_container_width=True, hide_index=True,
+        )
+    else:
+        st.info("Nothing has been saved yet.")
+
+
+def main():
+    apply_style()
+    init_db()
+    init_sample_data()
+
+    if "messages" not in st.session_state:
+        st.session_state.messages = []
+    if "current_transaction" not in st.session_state:
+        st.session_state.current_transaction = None
+    if "notice" not in st.session_state:
+        st.session_state.notice = None
+    if "editing" not in st.session_state:
+        st.session_state.editing = False
+    if "marketbook_page" not in st.session_state:
+        st.session_state.marketbook_page = "Dashboard"
+
     with st.sidebar:
+        st.markdown("## MarketBook")
+        st.caption("Business tools")
+        page = st.radio(
+            "Go to",
+            ["Dashboard", "Chat", "Current Stock", "Set Low-Stock Level",
+             "Who Owes Me", "Saved Transactions"],
+            key="marketbook_page", label_visibility="collapsed",
+        )
+        st.divider()
         stock_products = get_all_stock()
-        for low_name in [p for p in stock_products if is_low_stock(p)]:
-            st.warning("⚠️ " + low_stock_message(low_name))
+        low_products = [name for name in stock_products if is_low_stock(name)]
+        if low_products:
+            st.warning(f"{len(low_products)} product(s) need attention.")
 
-        st.header("Current stock")
-        if stock_products:
-            st.table(
-                [
-                    {"Product": name.title(), "In stock": fmt_stock_level(name)}
-                    for name in stock_products
-                ]
-            )
-        else:
-            st.write("No stock recorded yet.")
-
-        with st.expander("Set low-stock level"):
-            if stock_products:
-                chosen = st.selectbox("Product", stock_products, key="min_product")
-                chosen_config = get_product_units(chosen)
-                big_name = chosen_config[0] if chosen_config else "unit"
-                current_min = get_minimum(chosen)
-                new_min = st.number_input(
-                    f"Warn me when below (in {big_name}s)",
-                    min_value=0.0,
-                    value=float(current_min or 0),
-                    step=1.0,
-                    key=f"min_value_{chosen}",
-                )
-                if st.button("Save level", key="min_save_btn"):
-                    set_minimum(chosen, new_min)
-                    st.rerun()
-            else:
-                st.write("Record a purchase first.")
-
-        st.header("Who owes me")
-        balances = get_all_customer_balances()
-        if balances:
-            st.table([{"Customer": name, "Balance": naira(balance)} for name, balance in balances])
-        else:
-            st.write("Nobody owes anything.")
-
-        st.header("Saved transactions")
-        rows = get_recent_transactions(10)
-        if rows:
-            st.table(
-                [
-                    {
-                        "ID": row[0],
-                        "Type": row[1],
-                        "Product": row[2],
-                        "Qty": f"{fmt_qty(row[3])} {row[4]}",
-                        "Price each": f"{naira(row[5])} per {row[4]}",
-                        "Total": naira(row[6]),
-                        "Paid": naira(row[7]),
-                        "Customer": row[8] or "",
-                    }
-                    for row in rows
-                ]
-            )
-        else:
-            st.write("Nothing saved yet.")
+    if page == "Dashboard":
+        render_dashboard()
+    elif page == "Chat":
+        render_chat()
+    elif page == "Current Stock":
+        render_current_stock()
+    elif page == "Set Low-Stock Level":
+        render_low_stock_settings()
+    elif page == "Who Owes Me":
+        render_customer_debts()
+    elif page == "Saved Transactions":
+        render_saved_transactions()
 
 
 if __name__ == "__main__":
