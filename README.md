@@ -51,5 +51,14 @@ Streamlit, google-genai and SQLite (part of Python). No other open-source code w
 - No login: the demo is for one sample trader.
 
 ## Next steps
+Fastest-selling and slowest-selling product ranking.
 
-Fast and slow sellers with a restock list, supplier debts, payment reminders, a dashboard, and voice input in Yoruba and Nigerian Pidgin.
+Supplier debts.
+
+Debt reminders.
+
+Restock cost list.
+
+Voice input in Yoruba and Nigerian Pidgin.
+
+WhatsApp as a channel.

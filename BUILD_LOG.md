@@ -64,3 +64,9 @@ Fast and slow product ranking, dashboard, supplier debts, debt reminders, restoc
 - **Went wrong:** the earlier dashboard concept was too complicated for the target users and included unnecessary data visualisations.
 - **Changed myself:** replaced it with four summary figures: total products recorded, products running low, outstanding customer debts and saved transactions. Added low-stock alerts and a list of the five most recent sales and purchases.
 - **Result:** tested the updated dashboard successfully. Pushed the update to GitHub.
+## 11. Product activity and ranking (initial version)
+
+- **Asked:** add fastest-selling, slowest-selling and most-purchased product rankings using transactions from the last 30 days.
+- **What I changed:** added a function to retrieve saved sales and purchases and display product activity on the dashboard.
+- **Result:** the app runs, but the ranking presentation and/or calculations need further improvement.
+- **Decision:** postponed further work on this feature. The existing working dashboard and transaction features remain in place.

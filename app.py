@@ -950,6 +950,62 @@ def get_dashboard_sales_total():
         conn.close()
 
 
+def get_product_activity(days=30):
+    """Summarise saved sales and purchases for each product over a period."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        rows = conn.execute(
+            """
+            SELECT product, action, quantity, unit
+            FROM transactions
+            WHERE date_created >= datetime('now', ?)
+              AND action IN ('sale', 'purchase')
+            """,
+            (f"-{days} days",),
+        ).fetchall()
+        conn.close()
+
+        activity = {}
+
+        for product, action, quantity, unit in rows:
+            product_key = product.strip().lower()
+
+            if product_key not in activity:
+                activity[product_key] = {
+                    "product": product_key,
+                    "sales": 0,
+                    "purchases": 0,
+                    "unit": unit,
+                }
+
+            config = get_product_units(product_key)
+
+            if config:
+                big_unit, small_unit, ratio = config
+                unit = str(unit or "").lower()
+
+                if unit == big_unit.lower():
+                    quantity_in_small_units = float(quantity) * ratio
+                elif unit == small_unit.lower():
+                    quantity_in_small_units = float(quantity)
+                else:
+                    # Do not mix quantities expressed in unknown units.
+                    continue
+
+                activity[product_key]["unit"] = small_unit
+            else:
+                quantity_in_small_units = float(quantity)
+
+            if action == "sale":
+                activity[product_key]["sales"] += quantity_in_small_units
+            elif action == "purchase":
+                activity[product_key]["purchases"] += quantity_in_small_units
+
+        return list(activity.values())
+
+    except Exception:
+        return []
+
 def render_dashboard():
     st.title("Business dashboard")
     st.caption("A quick look at how your business is doing.")
@@ -996,6 +1052,104 @@ def render_dashboard():
 
     st.divider()
 
+    # Product activity over the last 30 days
+    st.subheader("Product activity")
+    st.caption("Sales and purchases recorded in the last 30 days.")
+
+    activity = get_product_activity(30)
+
+    def format_activity_quantity(product, quantity):
+        config = get_product_units(product)
+
+        if config:
+            big_name, small_name, ratio = config
+            big_quantity = int(quantity // ratio)
+            small_quantity = round(quantity % ratio, 2)
+
+            if big_quantity and small_quantity:
+                return (
+                    f"{fmt_qty(big_quantity)} {big_name}(s), "
+                    f"{fmt_qty(small_quantity)} {small_name}(s)"
+                )
+            elif big_quantity:
+                return f"{fmt_qty(big_quantity)} {big_name}(s)"
+            else:
+                return f"{fmt_qty(small_quantity)} {small_name}(s)"
+
+        return f"{fmt_qty(quantity)} unit(s)"
+
+    sales = sorted(
+        [item for item in activity if item["sales"] > 0],
+        key=lambda item: item["sales"],
+        reverse=True,
+    )
+
+    slowest_sales = sorted(
+        [item for item in activity if item["sales"] > 0],
+        key=lambda item: item["sales"],
+    )
+
+    purchases = sorted(
+        [item for item in activity if item["purchases"] > 0],
+        key=lambda item: item["purchases"],
+        reverse=True,
+    )
+
+    col1, col2, col3 = st.columns(3)
+
+    with col1:
+        st.markdown("**Fastest-selling**")
+
+        if sales:
+            for item in sales[:3]:
+                product = item["product"]
+                quantity = format_activity_quantity(product, item["sales"])
+                st.write(f"**{product.title()}**")
+                st.caption(f"{quantity} sold")
+        else:
+            st.info("No sales recorded in this period.")
+
+    with col2:
+        st.markdown("**Slowest-selling**")
+
+        if slowest_sales:
+            for item in slowest_sales[:3]:
+                product = item["product"]
+                quantity = format_activity_quantity(product, item["sales"])
+                st.write(f"**{product.title()}**")
+                st.caption(f"{quantity} sold")
+        else:
+            st.info("No sales recorded in this period.")
+
+    with col3:
+        st.markdown("**Most purchased**")
+
+        if purchases:
+            for item in purchases[:3]:
+                product = item["product"]
+                quantity = format_activity_quantity(product, item["purchases"])
+                st.write(f"**{product.title()}**")
+                st.caption(f"{quantity} purchased")
+        else:
+            st.info("No purchases recorded in this period.")
+
+    # Products without sales in the selected period
+    products_without_sales = [
+        product for product in stock_products
+        if not any(
+            item["product"] == product.lower() and item["sales"] > 0
+            for item in activity
+        )
+    ]
+
+    if products_without_sales:
+        st.caption(
+            "No sales recorded in the last 30 days: "
+            + ", ".join(product.title() for product in products_without_sales)
+        )
+
+    st.divider()
+
     # Recent sales and purchases
     st.subheader("Recent sales and purchases")
     st.caption("Your five most recent saved transactions.")
@@ -1003,7 +1157,6 @@ def render_dashboard():
     recent = get_recent_transactions(5)
 
     if recent:
-        # Display newest transactions first
         recent = list(reversed(recent))
 
         for row in recent:
