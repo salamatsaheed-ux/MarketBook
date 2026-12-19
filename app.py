@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sqlite3
+import time
 
 import streamlit as st
 from google import genai
@@ -35,6 +36,17 @@ NUMBER_WORDS = {
 }
 UNIT_PATTERN = r"(?:ctns?|cartons?|bags?|sacks?|packs?|pieces?|pcs?|crates?|bottles?|tins?|bundles?|kgs?)"
 STOP = r"(?:to|for|at|from|each|per|she|he|they|who|and|paid|owes|owing|on|but)"
+MONEY = r"\d[\d,]*(?:\.\d+)?\s*k?"
+NAME = r"[a-z]+(?:\s+[a-z]+)?"
+NOT_NAMES = {"she", "he", "they", "i", "we", "customer", "someone", "who", "it"}
+
+# Products set up at startup: (product, big unit, small unit, small units per big unit)
+SAMPLE_PRODUCTS = [
+    ("noodles", "carton", "piece", 40),
+    ("indomie", "carton", "piece", 40),
+    ("rice", "sack", "kg", 50),
+    ("spaghetti", "bag", "pack", 20),
+]
 
 
 # ---------------------------------------------------------------
@@ -47,20 +59,6 @@ def naira(amount):
 def fmt_qty(value):
     value = float(value)
     return str(int(value)) if value.is_integer() else str(value)
-
-
-def fmt_stock_level(product):
-    """Format current stock level for a product."""
-    try:
-        unit_config = get_product_units(product)
-        if not unit_config:
-            return "Not configured"
-        
-        big_unit_name, small_unit_name, ratio = unit_config
-        big_units, small_units = get_stock_level(product)
-        return f"{big_units} {big_unit_name}(s) and {small_units} {small_unit_name}(s)"
-    except Exception:
-        return "Error getting stock level"
 
 
 def safe_error(error):
@@ -119,8 +117,6 @@ def init_db():
         )
         """
     )
-    
-    # Create stock_units table for product unit configurations
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS stock_units (
@@ -129,12 +125,10 @@ def init_db():
             big_unit_name TEXT NOT NULL,
             small_unit TEXT NOT NULL,
             small_unit_name TEXT NOT NULL,
-            ratio INTEGER NOT NULL  -- how many small units in one big unit
+            ratio INTEGER NOT NULL
         )
         """
     )
-    
-    # Create stock_levels table for tracking current stock
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS stock_levels (
@@ -144,7 +138,32 @@ def init_db():
         )
         """
     )
-    
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS payments (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            customer TEXT NOT NULL,
+            amount REAL NOT NULL,
+            date_created TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """
+    )
+    conn.commit()
+    conn.close()
+
+
+def init_sample_data():
+    """Create the sample product settings if they are not there yet."""
+    conn = sqlite3.connect(DB_PATH)
+    for product, big, small, ratio in SAMPLE_PRODUCTS:
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO stock_units
+            (product, big_unit, big_unit_name, small_unit, small_unit_name, ratio)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (product, big, big, small, small, ratio),
+        )
     conn.commit()
     conn.close()
 
@@ -178,26 +197,82 @@ def save_transaction_to_db(data):
         return False, f"Database error: {error}"
 
 
+def save_payment_to_db(customer, amount):
+    """Returns (True, "") if saved, or (False, error message)."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            "INSERT INTO payments (customer, amount) VALUES (?, ?)",
+            (customer, amount),
+        )
+        conn.commit()
+        conn.close()
+        return True, ""
+    except Exception as error:
+        return False, f"Database error: {error}"
+
+
+def get_customer_balance(customer):
+    """What the customer still owes: unpaid part of sales minus later payments."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        owed = conn.execute(
+            """
+            SELECT COALESCE(SUM(total_amount - amount_paid), 0)
+            FROM transactions
+            WHERE action = 'sale' AND LOWER(customer) = LOWER(?)
+            """,
+            (customer,),
+        ).fetchone()[0]
+        paid_later = conn.execute(
+            "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE LOWER(customer) = LOWER(?)",
+            (customer,),
+        ).fetchone()[0]
+        conn.close()
+        return round(owed - paid_later, 2)
+    except Exception:
+        return 0
+
+
+def get_all_customer_balances():
+    """Customers who still owe money, biggest balance first."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        rows = conn.execute(
+            """
+            SELECT customer, ROUND(SUM(owed), 2) AS balance FROM (
+                SELECT customer, total_amount - amount_paid AS owed
+                FROM transactions
+                WHERE action = 'sale' AND customer IS NOT NULL AND customer != ''
+                UNION ALL
+                SELECT customer, -amount AS owed FROM payments
+            )
+            GROUP BY LOWER(customer)
+            HAVING ROUND(SUM(owed), 2) > 0
+            ORDER BY balance DESC
+            """
+        ).fetchall()
+        conn.close()
+        return rows
+    except Exception:
+        return []
+
+
 def get_product_units(product):
-    """Get unit configuration for a product. Returns (big_unit_name, small_unit_name, ratio) or None."""
+    """Returns (big_unit_name, small_unit_name, ratio) or None."""
     try:
         conn = sqlite3.connect(DB_PATH)
         row = conn.execute(
-            """
-            SELECT big_unit_name, small_unit_name, ratio
-            FROM stock_units
-            WHERE product = ?
-            """,
-            (product,)
+            "SELECT big_unit_name, small_unit_name, ratio FROM stock_units WHERE product = ?",
+            (product,),
         ).fetchone()
         conn.close()
-        return row  # Returns None if not found, or (big_unit_name, small_unit_name, ratio)
+        return row
     except Exception:
         return None
 
 
 def set_product_units(product, big_unit_name, small_unit_name, ratio):
-    """Set unit configuration for a product."""
     try:
         conn = sqlite3.connect(DB_PATH)
         conn.execute(
@@ -206,7 +281,7 @@ def set_product_units(product, big_unit_name, small_unit_name, ratio):
             (product, big_unit, big_unit_name, small_unit, small_unit_name, ratio)
             VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (product, big_unit_name, big_unit_name, small_unit_name, small_unit_name, ratio)
+            (product, big_unit_name, big_unit_name, small_unit_name, small_unit_name, ratio),
         )
         conn.commit()
         conn.close()
@@ -216,16 +291,12 @@ def set_product_units(product, big_unit_name, small_unit_name, ratio):
 
 
 def get_stock_level(product):
-    """Get current stock level for a product. Returns (big_units, small_units) or (0, 0)."""
+    """Returns (big_units, small_units), or (0, 0) if none."""
     try:
         conn = sqlite3.connect(DB_PATH)
         row = conn.execute(
-            """
-            SELECT big_units, small_units
-            FROM stock_levels
-            WHERE product = ?
-            """,
-            (product,)
+            "SELECT big_units, small_units FROM stock_levels WHERE product = ?",
+            (product,),
         ).fetchone()
         conn.close()
         return row if row else (0, 0)
@@ -234,38 +305,25 @@ def get_stock_level(product):
 
 
 def update_stock_level(product, big_units_change, small_units_change):
-    """Update stock level for a product. Returns new (big_units, small_units)."""
+    """Change the stock of a product. Returns the new (big_units, small_units)."""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        
-        # First, get current stock levels
         current_big, current_small = get_stock_level(product)
-        
-        # Get unit configuration
         unit_config = get_product_units(product)
         if not unit_config:
-            # If no unit config, just apply changes directly
             new_big = max(0, current_big + big_units_change)
             new_small = max(0, current_small + small_units_change)
         else:
-            big_unit_name, small_unit_name, ratio = unit_config
-            # Convert everything to small units for calculation
-            total_current_small_units = current_big * ratio + current_small
-            total_change_small_units = big_units_change * ratio + small_units_change
-            total_new_small_units = max(0, total_current_small_units + total_change_small_units)
-            
-            # Convert back to big and small units
-            new_big = total_new_small_units // ratio
-            new_small = total_new_small_units % ratio
-        
-        # Update or insert stock level
+            _, _, ratio = unit_config
+            total_now = current_big * ratio + current_small
+            total_change = big_units_change * ratio + small_units_change
+            total_new = max(0, total_now + total_change)
+            new_big = total_new // ratio
+            new_small = total_new % ratio
+
+        conn = sqlite3.connect(DB_PATH)
         conn.execute(
-            """
-            INSERT OR REPLACE INTO stock_levels
-            (product, big_units, small_units)
-            VALUES (?, ?, ?)
-            """,
-            (product, new_big, new_small)
+            "INSERT OR REPLACE INTO stock_levels (product, big_units, small_units) VALUES (?, ?, ?)",
+            (product, new_big, new_small),
         )
         conn.commit()
         conn.close()
@@ -274,34 +332,68 @@ def update_stock_level(product, big_units_change, small_units_change):
         return (0, 0)
 
 
-def validate_sale_against_stock(product, quantity, unit):
-    """Check if there's enough stock for a sale. Returns (valid, error_message)."""
+def apply_stock_change(data):
+    """After a saved purchase or sale, move the stock. A first purchase of a
+    new product creates its stock in the unit that was entered."""
+    product = data.get("product")
+    quantity = data.get("quantity") or 0
+    unit = str(data.get("unit") or "").lower()
+    action = data.get("action")
+
+    config = get_product_units(product)
+    if not config and action == "purchase":
+        set_product_units(product, unit or "unit", unit or "unit", 1)
+        config = get_product_units(product)
+    if not config:
+        return
+
+    big_name = config[0].lower()
+    sign = 1 if action == "purchase" else -1
+    if unit == big_name:
+        update_stock_level(product, sign * quantity, 0)
+    else:
+        update_stock_level(product, 0, sign * quantity)
+
+
+def fmt_stock_level(product):
     try:
-        # Get unit configuration
         unit_config = get_product_units(product)
         if not unit_config:
-            return False, f"Product '{product}' has not been set up with unit configuration yet."
-        
-        big_unit_name, small_unit_name, ratio = unit_config
-        
-        # Get current stock
-        current_big, current_small = get_stock_level(product)
-        total_small_units = current_big * ratio + current_small
-        
-        # Convert sale quantity to small units for comparison
-        sale_small_units = quantity
-        if unit.lower() == big_unit_name.lower():
-            sale_small_units = quantity * ratio
-        
-        if sale_small_units > total_small_units:
+            return "Not set up"
+        big_name, small_name, _ = unit_config
+        big_units, small_units = get_stock_level(product)
+        if big_name == small_name:
+            return f"{fmt_qty(big_units)} {big_name}"
+        return f"{fmt_qty(big_units)} {big_name}(s) and {fmt_qty(small_units)} {small_name}(s)"
+    except Exception:
+        return "Error getting stock level"
+
+
+def validate_sale_against_stock(product, quantity, unit):
+    """Returns (valid, error message)."""
+    try:
+        unit_config = get_product_units(product)
+        if not unit_config:
             return False, (
-                f"Not enough stock. You have {current_big} {big_unit_name}(s) and {current_small} {small_unit_name}(s) "
-                f"(total {total_small_units} {small_unit_name}s), but trying to sell {quantity} {unit}(s)."
+                f"There is no stock recorded for '{product}' yet. "
+                "Record a purchase of it first."
             )
-        
+        big_name, small_name, ratio = unit_config
+        current_big, current_small = get_stock_level(product)
+        total_small = current_big * ratio + current_small
+
+        sale_small = quantity
+        if str(unit).lower() == big_name.lower():
+            sale_small = quantity * ratio
+
+        if sale_small > total_small:
+            return False, (
+                f"Not enough stock. You have {fmt_stock_level(product)}, "
+                f"but you are trying to sell {fmt_qty(quantity)} {unit}."
+            )
         return True, ""
-    except Exception as e:
-        return False, f"Error validating stock: {str(e)}"
+    except Exception as error:
+        return False, f"Error checking stock: {error}"
 
 
 def get_recent_transactions(limit=10):
@@ -341,36 +433,41 @@ Do not guess. If a value is not in the message, use null (or "" for text).
 Message: "{text}"
 Return only the JSON."""
 
-    try:
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt,
-            config={"response_mime_type": "application/json"},
-        )
-        if not response or not response.text:
-            return None, "empty answer from Gemini"
-        data = json.loads(response.text)
-        if isinstance(data, list) and len(data) == 1:
-            data = data[0]
-        if not isinstance(data, dict):
-            return None, "unexpected answer format from Gemini"
-
-        action = str(data.get("action") or "").strip().lower()
-        if action not in ("sale", "purchase"):
-            return None, "no clear sale or purchase found"
-
-        result = {
-            "action": action,
-            "product": str(data.get("product") or "").strip().lower(),
-            "quantity": to_number(data.get("quantity")) or 0,
-            "unit": str(data.get("unit") or "").strip().lower(),
-            "price_per_unit": to_number(data.get("price_per_unit")) or 0,
-            "customer": str(data.get("customer") or "").strip().title(),
-            "amount_paid": 0,
-        }
-        return result, ""
-    except Exception as error:
-        return None, safe_error(error)
+    last_error = "Gemini parsing failed"
+    for attempt in range(2):  # the original try, plus one retry
+        try:
+            response = client.models.generate_content(
+                model=GEMINI_MODEL,
+                contents=prompt,
+                config={"response_mime_type": "application/json"},
+            )
+            if not response or not response.text:
+                last_error = "empty answer from Gemini"
+            else:
+                data = json.loads(response.text)
+                if isinstance(data, list) and len(data) == 1:
+                    data = data[0]
+                if not isinstance(data, dict):
+                    last_error = "unexpected answer format from Gemini"
+                else:
+                    action = str(data.get("action") or "").strip().lower()
+                    if action not in ("sale", "purchase"):
+                        return None, "no clear sale or purchase found"
+                    result = {
+                        "action": action,
+                        "product": str(data.get("product") or "").strip().lower(),
+                        "quantity": to_number(data.get("quantity")) or 0,
+                        "unit": str(data.get("unit") or "").strip().lower(),
+                        "price_per_unit": to_number(data.get("price_per_unit")) or 0,
+                        "customer": str(data.get("customer") or "").strip().title(),
+                        "amount_paid": 0,
+                    }
+                    return result, ""
+        except Exception as error:
+            last_error = safe_error(error)
+        if attempt == 0:
+            time.sleep(2)
+    return None, last_error
 
 
 def backup_parser(text):
@@ -392,7 +489,6 @@ def backup_parser(text):
     if re.search(r"\b(bought|buy|purchased|purchase)\b", t):
         result["action"] = "purchase"
 
-    # Quantity, unit and product
     quantity_match = re.search(rf"(\d+(?:\.\d+)?)\s*({UNIT_PATTERN})\b", t)
     if quantity_match:
         result["quantity"] = float(quantity_match.group(1))
@@ -411,7 +507,6 @@ def backup_parser(text):
         if product_match:
             result["product"] = product_match.group(1).strip()
 
-    # Price per unit
     price_patterns = [
         r"\beach\s+\w+\s+(?:costs?|is|at)\s*(\d[\d,]*(?:\.\d+)?\s*k?)\b",
         r"(?:\beach|\bper\s+\w+|\bat|@|\bfor)\s*(\d[\d,]*(?:\.\d+)?\s*k?)\b",
@@ -425,7 +520,6 @@ def backup_parser(text):
                 result["price_per_unit"] = price
                 break
 
-    # Customer or supplier name (one or two words)
     customer_match = re.search(
         rf"\b(?:to|from)\s+((?!{STOP}\b)[a-z]+(?:\s+(?!{STOP}\b)[a-z]+)?)", t
     )
@@ -433,6 +527,32 @@ def backup_parser(text):
         result["customer"] = customer_match.group(1).strip().title()
 
     return result
+
+
+def parse_payment_message(text):
+    """Reads messages like 'Iya Tunde paid 25k'. Returns (customer, amount),
+    or (None, None) if the message is not a payment."""
+    t = text.lower().replace("₦", " ").strip()
+
+    # A sale or purchase is never a payment message
+    if re.search(r"\b(sold|sell|bought|buy|purchased|purchase)\b", t):
+        return None, None
+
+    patterns = [
+        ("name", "amount", r"^(" + NAME + r")\s+(?:paid|gave)\s+(?:me\s+)?(" + MONEY + r")\b"),
+        ("amount", "name", r"(?:received|got)\s+(" + MONEY + r")\s+from\s+(" + NAME + r")\b"),
+        ("amount", "name", r"payment\s+(?:of\s+)?(" + MONEY + r")\s+from\s+(" + NAME + r")\b"),
+        ("name", "amount", r"payment\s+from\s+(" + NAME + r")\s+(?:of\s+)?(" + MONEY + r")\b"),
+    ]
+    for first, second, pattern in patterns:
+        match = re.search(pattern, t)
+        if match:
+            parts = {first: match.group(1), second: match.group(2)}
+            name = parts["name"].strip()
+            amount = parse_money(parts["amount"])
+            if amount and name.split()[0] not in NOT_NAMES:
+                return name.title(), amount
+    return None, None
 
 
 def process_payment_logic(text, result):
@@ -468,6 +588,11 @@ def process_payment_logic(text, result):
 
 def parse_transaction(text):
     """Returns (result, notice). result is None if the message was rejected."""
+    # A later payment, such as "Iya Tunde paid 25k"
+    customer, amount = parse_payment_message(text)
+    if customer and amount:
+        return {"action": "payment", "customer": customer, "amount": amount}, None
+
     notice = None
     result, error = parse_transaction_with_gemini(text)
     if result is None:
@@ -487,15 +612,172 @@ def parse_transaction(text):
 # ---------------------------------------------------------------
 # The screen
 # ---------------------------------------------------------------
-def init_sample_data():
-    """Initialize sample product unit configurations for testing."""
-    # Set up spaghetti: 1 bag = 20 packs
-    set_product_units("spaghetti", "bag", "pack", 20)
-    # Can add more products here as needed
+def apply_style():
+    st.markdown(
+        """
+        <style>
+        .stApp { background: linear-gradient(180deg, #FFF8EC 0%, #FFFFFF 70%); }
+        h1 { color: #0B7A4B; border-bottom: 5px solid #F5A623; padding-bottom: 0.4rem; }
+        [data-testid="stSidebar"] { background-color: #E6F4EA; }
+        [data-testid="stSidebar"] h2, [data-testid="stSidebar"] h3 { color: #0B7A4B; }
+        [data-testid="stChatMessage"] {
+            background-color: #FFFFFF;
+            border: 1px solid #E3D9C3;
+            border-radius: 14px;
+            padding: 0.8rem;
+        }
+        div.stButton > button {
+            background-color: #0B7A4B;
+            color: #FFFFFF;
+            border: 2px solid #0B7A4B;
+            border-radius: 10px;
+            font-weight: 600;
+        }
+        div.stButton > button:hover {
+            background-color: #F5A623;
+            border-color: #F5A623;
+            color: #1B2A22;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def show_payment_confirmation(data):
+    """Confirmation card for a later payment by a customer."""
+    customer = data.get("customer", "")
+    amount = data.get("amount", 0)
+    balance = get_customer_balance(customer)
+    valid = balance > 0 and amount <= balance
+
+    with st.chat_message("assistant"):
+        st.subheader("Confirm Payment")
+        st.write("Please review the payment details below:")
+        col1, col2 = st.columns(2)
+        with col1:
+            st.write(f"**Customer:** {customer}")
+            st.write(f"**Payment:** {naira(amount)}")
+        with col2:
+            st.write(f"**Balance before:** {naira(balance)}")
+            st.write(f"**Balance after:** {naira(balance - amount)}")
+
+        if balance <= 0:
+            st.warning(f"{customer} does not owe anything, so this payment cannot be saved.")
+        elif amount > balance:
+            st.warning(
+                f"The payment ({naira(amount)}) is more than the balance owed "
+                f"({naira(balance)}), so it cannot be saved."
+            )
+
+        col1, col2 = st.columns(2)
+        with col1:
+            if st.button("Save", key="pay_save_btn", disabled=not valid):
+                saved, error = save_payment_to_db(customer, amount)
+                if saved:
+                    st.session_state.messages.append(
+                        {
+                            "role": "assistant",
+                            "content": (
+                                f"Saved: {customer} paid {naira(amount)}. "
+                                f"Balance now: {naira(balance - amount)}."
+                            ),
+                        }
+                    )
+                    st.session_state.current_transaction = None
+                    st.session_state.notice = None
+                    st.rerun()
+                else:
+                    st.error(error)
+        with col2:
+            if st.button("Cancel", key="pay_cancel_btn"):
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": "Payment cancelled. Nothing was saved."}
+                )
+                st.session_state.current_transaction = None
+                st.session_state.notice = None
+                st.rerun()
+
+
+def show_transaction_confirmation(data):
+    """Confirmation card for a sale or purchase."""
+    quantity = data.get("quantity") or 0
+    price = data.get("price_per_unit") or 0
+    paid = data.get("amount_paid") or 0
+    total = data.get("total_amount") or quantity * price
+    valid = bool(str(data.get("product", "")).strip()) and quantity > 0 and price > 0
+
+    with st.chat_message("assistant"):
+        st.subheader("Confirm Transaction")
+        if st.session_state.notice:
+            st.info(st.session_state.notice)
+        st.write("Please review the details below:")
+
+        col1, col2 = st.columns(2)
+        with col1:
+            st.write(f"**Action:** {data.get('action', '')}")
+            st.write(f"**Product:** {data.get('product', '')}")
+            st.write(f"**Quantity:** {fmt_qty(quantity)} {data.get('unit', '')}")
+        with col2:
+            st.write(f"**Price per unit:** {naira(price)}")
+            st.write(f"**Customer:** {data.get('customer', '')}")
+            st.write(f"**Amount paid:** {naira(paid)}")
+        st.write(f"**Total amount:** {naira(total)}")
+        st.write(f"**Balance owed:** {naira(total - paid)}")
+
+        if not valid:
+            st.warning(
+                "Some details are missing (product, quantity or price), "
+                "so this cannot be saved yet. Please type the transaction again."
+            )
+
+        col1, col2, col3 = st.columns(3)
+        with col1:
+            if st.button("Save", key="save_btn", disabled=not valid):
+                stock_ok, stock_error = True, ""
+                if data.get("action") == "sale":
+                    stock_ok, stock_error = validate_sale_against_stock(
+                        data.get("product"), quantity, data.get("unit")
+                    )
+                if not stock_ok:
+                    st.error(stock_error)
+                else:
+                    saved, error = save_transaction_to_db(data)
+                    if saved:
+                        apply_stock_change(data)
+                        st.session_state.messages.append(
+                            {
+                                "role": "assistant",
+                                "content": (
+                                    f"Saved: {data.get('action')} of "
+                                    f"{fmt_qty(quantity)} {data.get('unit')} "
+                                    f"{data.get('product')}, total {naira(total)}.\n\n"
+                                    f"Stock left: {fmt_stock_level(data.get('product'))}"
+                                ),
+                            }
+                        )
+                        st.session_state.current_transaction = None
+                        st.session_state.notice = None
+                        st.rerun()
+                    else:
+                        st.error(error)
+        with col2:
+            if st.button("Edit", key="edit_btn"):
+                st.info("Editing is coming soon.")
+        with col3:
+            if st.button("Cancel", key="cancel_btn"):
+                st.session_state.messages.append(
+                    {"role": "assistant", "content": "Transaction cancelled. Nothing was saved."}
+                )
+                st.session_state.current_transaction = None
+                st.session_state.notice = None
+                st.rerun()
 
 
 def main():
-    st.title("MarketBook - Stock & Sales Tracker")
+    apply_style()
+    st.title("🛒 MarketBook")
+    st.caption("Stock and sales records for business owners and traders, in plain language")
 
     init_db()
     init_sample_data()
@@ -528,120 +810,28 @@ def main():
                 }
             )
 
-    # 2. Show the chat history (oldest first)
+    # 2. Show the chat history, oldest first (each answer follows its question)
     for message in st.session_state.messages:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
-    # 3. Show ONE confirmation card while a transaction is waiting
+    # 3. Show ONE confirmation card while something is waiting
     data = st.session_state.current_transaction
     if data:
-        quantity = data.get("quantity") or 0
-        price = data.get("price_per_unit") or 0
-        paid = data.get("amount_paid") or 0
-        total = data.get("total_amount") or quantity * price
-        valid = bool(str(data.get("product", "")).strip()) and quantity > 0 and price > 0
+        if data.get("action") == "payment":
+            show_payment_confirmation(data)
+        else:
+            show_transaction_confirmation(data)
 
-        with st.chat_message("assistant"):
-            st.subheader("Confirm Transaction")
-            if st.session_state.notice:
-                st.info(st.session_state.notice)
-            st.write("Please review the details below:")
-
-            col1, col2 = st.columns(2)
-            with col1:
-                st.write(f"**Action:** {data.get('action', '')}")
-                st.write(f"**Product:** {data.get('product', '')}")
-                st.write(f"**Quantity:** {fmt_qty(quantity)} {data.get('unit', '')}")
-            with col2:
-                st.write(f"**Price per unit:** {naira(price)}")
-                st.write(f"**Customer:** {data.get('customer', '')}")
-                st.write(f"**Amount paid:** {naira(paid)}")
-            st.write(f"**Total amount:** {naira(total)}")
-            st.write(f"**Balance owed:** {naira(total - paid)}")
-
-            if not valid:
-                st.warning(
-                    "Some details are missing (product, quantity or price), "
-                    "so this cannot be saved yet. Please type the transaction again."
-                )
-
-            col1, col2, col3 = st.columns(3)
-            with col1:
-                if st.button("Save", key="save_btn", disabled=not valid):
-                    # For sales, validate against available stock first
-                    if data.get("action") == "sale":
-                        valid_stock, stock_error = validate_sale_against_stock(
-                            data.get("product"), 
-                            data.get("quantity"), 
-                            data.get("unit")
-                        )
-                        if not valid_stock:
-                            st.error(stock_error)
-                            st.stop()
-                    
-                    saved, error = save_transaction_to_db(data)
-                    if saved:
-                        # Update stock levels
-                        product = data.get("product")
-                        quantity = data.get("quantity")
-                        unit = data.get("unit")
-                        
-                        # Get unit configuration
-                        unit_config = get_product_units(product)
-                        if unit_config:
-                            big_unit_name, small_unit_name, ratio = unit_config
-                            
-                            # Calculate changes to stock
-                            if data.get("action") == "purchase":
-                                # Add to stock
-                                if unit.lower() == big_unit_name.lower():
-                                    update_stock_level(product, quantity, 0)
-                                else:  # small unit
-                                    update_stock_level(product, 0, quantity)
-                            else:  # sale
-                                # Subtract from stock
-                                if unit.lower() == big_unit_name.lower():
-                                    update_stock_level(product, -quantity, 0)
-                                else:  # small unit
-                                    update_stock_level(product, 0, -quantity)
-                        
-                        # Get current stock level for display
-                        stock_info = fmt_stock_level(product)
-                        
-                        st.session_state.messages.append(
-                            {
-                                "role": "assistant",
-                                "content": (
-                                    f"Saved: {data.get('action')} of "
-                                    f"{fmt_qty(quantity)} {data.get('unit')} "
-                                    f"{data.get('product')}, total {naira(total)}.\n"
-                                    f"Stock left: {stock_info}"
-                                ),
-                            }
-                        )
-                        st.session_state.current_transaction = None
-                        st.session_state.notice = None
-                        st.rerun()
-                    else:
-                        st.error(error)
-            with col2:
-                if st.button("Edit", key="edit_btn"):
-                    st.info("Editing is coming soon.")
-            with col3:
-                if st.button("Cancel", key="cancel_btn"):
-                    st.session_state.messages.append(
-                        {
-                            "role": "assistant",
-                            "content": "Transaction cancelled. Nothing was saved.",
-                        }
-                    )
-                    st.session_state.current_transaction = None
-                    st.session_state.notice = None
-                    st.rerun()
-
-    # 4. Sidebar: the last saved transactions (proves that saving works)
+    # 4. Sidebar: who owes money, and the last saved transactions
     with st.sidebar:
+        st.header("Who owes me")
+        balances = get_all_customer_balances()
+        if balances:
+            st.table([{"Customer": name, "Balance": naira(balance)} for name, balance in balances])
+        else:
+            st.write("Nobody owes anything.")
+
         st.header("Saved transactions")
         rows = get_recent_transactions(10)
         if rows:
