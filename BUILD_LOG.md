@@ -57,3 +57,10 @@ Kwara AI Summit 2.0 AI Hackathon, solo build
 
 ## Next steps
 Fast and slow product ranking, dashboard, supplier debts, debt reminders, restock cost list, voice input in Yoruba and Nigerian Pidgin, and WhatsApp as the channel.
+
+## 10. Simplified business dashboard
+
+- **Asked:** simplify the dashboard so market traders can understand their business information without complicated charts or analytics.
+- **Went wrong:** the earlier dashboard concept was too complicated for the target users and included unnecessary data visualisations.
+- **Changed myself:** replaced it with four summary figures: total products recorded, products running low, outstanding customer debts and saved transactions. Added low-stock alerts and a list of the five most recent sales and purchases.
+- **Result:** tested the updated dashboard successfully. Pushed the update to GitHub.
