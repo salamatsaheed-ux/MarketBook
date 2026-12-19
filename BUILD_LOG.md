@@ -50,13 +50,10 @@ Kwara AI Summit 2.0 AI Hackathon, solo build
 - **Went wrong:** Cline's edits put reversed() on the chat loop, so questions appeared above answers. The balance used the sale total and ignored the amount already paid. The payment regexes had doubled backslashes, so payments were never detected, and a sale message containing "paid" would have been taken for a payment. Customer names with different capitals counted as different people. My Cline credits ran low before it finished.
 - **Changed myself:** stopped Cline, found the bugs by reading the code, and fixed them with Claude. Balance is now unpaid sales minus later payments. Customer names are matched without regard to capitals. Payments ignore messages that are sales or purchases. Tested the full flow before using it.
 
-## 9. Fixes before submission
-- [ ] Chat order, oldest first
-- [ ] Customer left blank when not given
-- [ ] Preconfigured products (noodles, rice, spaghetti) at startup
-- [ ] One retry when Gemini says 503
-- [ ] Customer debts and payments
-- [ ] Private-window test of the live link
+## 9. Edit button and low-stock warnings
+- **Asked:** Claude to build an Edit form for the confirmation card and a low-stock warning, in the same style as the rest of the app (Python does the maths, nothing saves until Save).
+- **Went wrong:** my first test of an edited sale failed to save. I had tried to sell indomie without ever buying it, and the app correctly blocked the sale because there was no stock. The test was wrong, not the app.
+- **Changed myself:** re-tested properly by buying 10 cartons first, then selling, editing and saving: stock, balance and saved record all matched. Kept sample low-stock levels at 2 big units and added a sidebar form so the trader can change them.
 
 ## Next steps
 Fast and slow product ranking, dashboard, supplier debts, debt reminders, restock cost list, voice input in Yoruba and Nigerian Pidgin, and WhatsApp as the channel.

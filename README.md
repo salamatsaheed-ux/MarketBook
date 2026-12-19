@@ -12,7 +12,9 @@ Many traders keep stock, sales and debts in a notebook or in their head, so coun
 - **Confirm before saving.** The app shows what it understood (product, quantity, price, customer, amount paid, balance). Nothing is saved until the trader taps Save.
 - **Stock in big and small units.** One bag of spaghetti is 20 packs, one carton of noodles is 40 pieces, one sack of rice is 50 kg. 3 bags minus 25 packs leaves 1 bag and 15 packs. Selling more than is in stock is blocked.
 - **Customer debts and payments.** A sale with part payment leaves a balance. A later message such as `Iya Tunde paid 25k` reduces it. A payment bigger than the balance cannot be saved.
-- **Always in view.** The sidebar shows current stock, who owes money, and the saved transactions with the price for each item.
+- **Edit before saving.** If the app misread something, the trader taps Edit, corrects the product, quantity, unit, price, customer or amount paid, and the app recalculates the total and balance.
+- **Low-stock warnings.** Each product has a warning level (set in the sidebar). When stock falls below it, the app warns after the sale and in the sidebar.
+- **Always in view.** The sidebar shows low-stock warnings, current stock, who owes money, and the saved transactions with the price for each item.
 
 Sample data only. No real customer details are used.
 
@@ -45,7 +47,6 @@ Streamlit, google-genai and SQLite (part of Python). No other open-source code w
 
 ## Known limits
 
-- The Edit button is not built yet.
 - On the free cloud host, saved records may reset when the app restarts.
 - No login: the demo is for one sample trader.
 

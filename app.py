@@ -148,6 +148,14 @@ def init_db():
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS stock_minimums (
+            product TEXT PRIMARY KEY,
+            min_big REAL NOT NULL
+        )
+        """
+    )
     conn.commit()
     conn.close()
 
@@ -163,6 +171,10 @@ def init_sample_data():
             VALUES (?, ?, ?, ?, ?, ?)
             """,
             (product, big, big, small, small, ratio),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO stock_minimums (product, min_big) VALUES (?, ?)",
+            (product, 2),
         )
     conn.commit()
     conn.close()
@@ -413,6 +425,52 @@ def get_recent_transactions(limit=10):
         return rows
     except Exception:
         return []
+
+
+def get_minimum(product):
+    """Low-stock level for a product, in big units (None if not set)."""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute(
+            "SELECT min_big FROM stock_minimums WHERE product = ?", (product,)
+        ).fetchone()
+        conn.close()
+        return row[0] if row else None
+    except Exception:
+        return None
+
+
+def set_minimum(product, min_big):
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        conn.execute(
+            "INSERT OR REPLACE INTO stock_minimums (product, min_big) VALUES (?, ?)",
+            (product, min_big),
+        )
+        conn.commit()
+        conn.close()
+        return True
+    except Exception:
+        return False
+
+
+def is_low_stock(product):
+    """True if stock is below the low-stock level the trader set."""
+    minimum = get_minimum(product)
+    config = get_product_units(product)
+    if minimum is None or not config:
+        return False
+    ratio = config[2]
+    big, small = get_stock_level(product)
+    return (big * ratio + small) < minimum * ratio
+
+
+def low_stock_message(product):
+    config = get_product_units(product)
+    return (
+        f"Low stock: {product.title()} is down to {fmt_stock_level(product)} "
+        f"(warning level: below {fmt_qty(get_minimum(product))} {config[0]})."
+    )
 
 
 def get_all_stock():
@@ -712,8 +770,69 @@ def show_payment_confirmation(data):
                 st.rerun()
 
 
+def show_edit_form(data):
+    """Let the trader correct the details of the waiting transaction."""
+    with st.chat_message("assistant"):
+        st.subheader("Edit transaction")
+        with st.form("edit_form"):
+            product = st.text_input(
+                "Product", value=str(data.get("product", "")), key="edit_product"
+            )
+            quantity = st.number_input(
+                "Quantity", min_value=0.0, value=float(data.get("quantity") or 0),
+                step=1.0, key="edit_quantity",
+            )
+            unit = st.text_input(
+                "Unit (for example carton, bag, pack)",
+                value=str(data.get("unit", "")), key="edit_unit",
+            )
+            price = st.number_input(
+                "Price per unit (₦)", min_value=0.0,
+                value=float(data.get("price_per_unit") or 0),
+                step=100.0, key="edit_price",
+            )
+            customer = st.text_input(
+                "Customer (optional)", value=str(data.get("customer", "")),
+                key="edit_customer",
+            )
+            paid = st.number_input(
+                "Amount paid (₦)", min_value=0.0,
+                value=float(data.get("amount_paid") or 0),
+                step=100.0, key="edit_paid",
+            )
+            col1, col2 = st.columns(2)
+            with col1:
+                apply_changes = st.form_submit_button("Apply changes", key="edit_apply")
+            with col2:
+                go_back = st.form_submit_button("Back", key="edit_back")
+
+        if apply_changes:
+            total = quantity * price
+            if total > 0 and paid > total:
+                st.error(
+                    f"The amount paid ({naira(paid)}) is more than the total ({naira(total)})."
+                )
+            else:
+                data["product"] = product.strip().lower()
+                data["quantity"] = quantity
+                data["unit"] = normalize_unit(unit)
+                data["price_per_unit"] = price
+                data["customer"] = customer.strip().title()
+                data["total_amount"] = total
+                data["amount_paid"] = paid
+                st.session_state.editing = False
+                st.rerun()
+        elif go_back:
+            st.session_state.editing = False
+            st.rerun()
+
+
 def show_transaction_confirmation(data):
     """Confirmation card for a sale or purchase."""
+    if st.session_state.get("editing"):
+        show_edit_form(data)
+        return
+
     quantity = data.get("quantity") or 0
     price = data.get("price_per_unit") or 0
     paid = data.get("amount_paid") or 0
@@ -766,16 +885,16 @@ def show_transaction_confirmation(data):
                     saved, error = save_transaction_to_db(data)
                     if saved:
                         apply_stock_change(data)
+                        saved_message = (
+                            f"Saved: {data.get('action')} of "
+                            f"{fmt_qty(quantity)} {data.get('unit')} "
+                            f"{data.get('product')}, total {naira(total)}.\n\n"
+                            f"Stock left: {fmt_stock_level(data.get('product'))}"
+                        )
+                        if is_low_stock(data.get("product")):
+                            saved_message += "\n\n⚠️ " + low_stock_message(data.get("product"))
                         st.session_state.messages.append(
-                            {
-                                "role": "assistant",
-                                "content": (
-                                    f"Saved: {data.get('action')} of "
-                                    f"{fmt_qty(quantity)} {data.get('unit')} "
-                                    f"{data.get('product')}, total {naira(total)}.\n\n"
-                                    f"Stock left: {fmt_stock_level(data.get('product'))}"
-                                ),
-                            }
+                            {"role": "assistant", "content": saved_message}
                         )
                         st.session_state.current_transaction = None
                         st.session_state.notice = None
@@ -784,7 +903,8 @@ def show_transaction_confirmation(data):
                         st.error(error)
         with col2:
             if st.button("Edit", key="edit_btn"):
-                st.info("Editing is coming soon.")
+                st.session_state.editing = True
+                st.rerun()
         with col3:
             if st.button("Cancel", key="cancel_btn"):
                 st.session_state.messages.append(
@@ -809,6 +929,8 @@ def main():
         st.session_state.current_transaction = None
     if "notice" not in st.session_state:
         st.session_state.notice = None
+    if "editing" not in st.session_state:
+        st.session_state.editing = False
 
     # 1. Handle new chat input first, so this run already shows the result
     prompt = st.chat_input(
@@ -816,6 +938,7 @@ def main():
     )
     if prompt:
         st.session_state.messages.append({"role": "user", "content": prompt})
+        st.session_state.editing = False
         parsed, notice = parse_transaction(prompt)
         if parsed:
             st.session_state.current_transaction = parsed
@@ -846,8 +969,11 @@ def main():
 
     # 4. Sidebar: who owes money, and the last saved transactions
     with st.sidebar:
-        st.header("Current stock")
         stock_products = get_all_stock()
+        for low_name in [p for p in stock_products if is_low_stock(p)]:
+            st.warning("⚠️ " + low_stock_message(low_name))
+
+        st.header("Current stock")
         if stock_products:
             st.table(
                 [
@@ -857,6 +983,25 @@ def main():
             )
         else:
             st.write("No stock recorded yet.")
+
+        with st.expander("Set low-stock level"):
+            if stock_products:
+                chosen = st.selectbox("Product", stock_products, key="min_product")
+                chosen_config = get_product_units(chosen)
+                big_name = chosen_config[0] if chosen_config else "unit"
+                current_min = get_minimum(chosen)
+                new_min = st.number_input(
+                    f"Warn me when below (in {big_name}s)",
+                    min_value=0.0,
+                    value=float(current_min or 0),
+                    step=1.0,
+                    key=f"min_value_{chosen}",
+                )
+                if st.button("Save level", key="min_save_btn"):
+                    set_minimum(chosen, new_min)
+                    st.rerun()
+            else:
+                st.write("Record a purchase first.")
 
         st.header("Who owes me")
         balances = get_all_customer_balances()
